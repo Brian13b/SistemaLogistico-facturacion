@@ -45,8 +45,4 @@ class Config:
     # Configuración para facturación
     DEFAULT_SALES_POINT = int(os.getenv("DEFAULT_SALES_POINT", "1"))
 
-    COMPANY_NAME = os.getenv("COMPANY_NAME")
-    COMPANY_ADDRESS = os.getenv("COMPANY_ADDRESS")
     GESTION_SERVICE_URL = os.getenv("GESTION_SERVICE_URL")  # para registrar los cobros en Finanzas
-    COMPANY_IIBB = os.getenv("COMPANY_IIBB")
-    COMPANY_START_DATE = os.getenv("COMPANY_START_DATE")  # dd/mm/aaaa

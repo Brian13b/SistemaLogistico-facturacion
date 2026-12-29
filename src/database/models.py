@@ -97,3 +97,14 @@ class Emision(Base):
     factura_id = Column(Integer, nullable=True)
     fecha_creacion = Column(DateTime, default=datetime.now, nullable=False)
     fecha_actualizacion = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class Emisor(Base):
+    """Datos de la empresa que factura. El CUIT no va acá: está atado al certificado de ARCA."""
+    __tablename__ = "emisor"
+
+    id = Column(Integer, primary_key=True)
+    razon_social = Column(String(200), nullable=False)
+    domicilio = Column(String(250), nullable=False)
+    ingresos_brutos = Column(String(50), nullable=False)
+    inicio_actividades = Column(String(10), nullable=False)  # dd/mm/aaaa

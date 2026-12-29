@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from src.utils.pdf_generator import FacturaPDF 
 
 from src.database.database import get_db
-from src.database.models import Factura, Emision
+from src.database.models import Factura, Emision, Emisor
 from src.auth import solo_admin
 from src.core.errors import ComprobanteRechazado, ResultadoIncierto
 from sqlalchemy.exc import IntegrityError
@@ -19,6 +19,7 @@ from src.schemas.factura import (
     FacturaListSchema,
     FacturaConsultaSchema,
     CobroSchema,
+    EmisorSchema,
     ParametroAFIPSchema
 )
 from src.core.client import AfipClient
@@ -142,6 +143,26 @@ def emitir_factura(factura_data: FacturaRequestSchema, db: Session = Depends(get
             db.rollback()
             logger.error(f"CAE {respuesta.cae} otorgado pero no registrado: {e}")
             raise HTTPException(status_code=500, detail=f"ARCA autorizó el comprobante (CAE {respuesta.cae}) pero no se pudo registrar. Recuperá la emisión {emision.id}; no vuelvas a emitir.")
+
+
+@router.get("/emisor", response_model=Optional[EmisorSchema])
+def obtener_emisor(db: Session = Depends(get_db)):
+    return db.get(Emisor, 1)
+
+
+@router.put("/emisor", response_model=EmisorSchema)
+def guardar_emisor(datos: EmisorSchema, db: Session = Depends(get_db)):
+    try:
+        datetime.strptime(datos.inicio_actividades, "%d/%m/%Y")
+    except ValueError:
+        raise HTTPException(status_code=422, detail="La fecha de inicio de actividades no existe")
+    emisor = db.get(Emisor, 1) or Emisor(id=1)
+    for campo, valor in datos.model_dump().items():
+        setattr(emisor, campo, valor)
+    db.add(emisor)
+    db.commit()
+    db.refresh(emisor)
+    return emisor
 
 
 @router.get("/viajes-facturados", response_model=List[int])
@@ -518,25 +539,18 @@ async def descargar_pdf(factura_id: int, db: Session = Depends(get_db)):
         if not factura:
             raise HTTPException(status_code=404, detail="Factura no encontrada")
 
-        emisor = {
-            'COMPANY_NAME': Config.COMPANY_NAME,
-            'COMPANY_ADDRESS': Config.COMPANY_ADDRESS,
-            'COMPANY_IIBB': Config.COMPANY_IIBB,
-            'COMPANY_START_DATE': Config.COMPANY_START_DATE,
-            'AFIP_CUIT': Config.AFIP_CONFIG['cuit'],
-        }
-        faltan = [nombre for nombre, valor in emisor.items() if not valor]
-        if faltan:
+        emisor = db.get(Emisor, 1)
+        if not emisor or not Config.AFIP_CONFIG['cuit']:
             # Mejor no generar el comprobante que imprimir datos inventados
-            raise HTTPException(status_code=503, detail=f"Faltan datos del emisor para el PDF: {', '.join(faltan)}")
+            raise HTTPException(status_code=503, detail="Faltan datos para el PDF: cargá los de tu empresa en Facturación y configurá AFIP_CUIT")
 
         pdf_config = {
             'pdf_output_dir': '/tmp',
-            'razon_social': emisor['COMPANY_NAME'],
-            'cuit': emisor['AFIP_CUIT'],
-            'domicilio': emisor['COMPANY_ADDRESS'],
-            'ingresos_brutos': emisor['COMPANY_IIBB'],
-            'inicio_actividades': emisor['COMPANY_START_DATE'],
+            'razon_social': emisor.razon_social,
+            'cuit': Config.AFIP_CONFIG['cuit'],
+            'domicilio': emisor.domicilio,
+            'ingresos_brutos': emisor.ingresos_brutos,
+            'inicio_actividades': emisor.inicio_actividades,
         }
         
         # Generar PDF

@@ -114,6 +114,16 @@ class FacturaListSchema(BaseModel):
     class Config:
         from_attributes = True
 
+class EmisorSchema(BaseModel):
+    razon_social: str = Field(..., min_length=2, max_length=200)
+    domicilio: str = Field(..., min_length=3, max_length=250)
+    ingresos_brutos: str = Field(..., min_length=1, max_length=50)
+    inicio_actividades: str = Field(..., pattern=r"^\d{2}/\d{2}/\d{4}$", description="dd/mm/aaaa")
+
+    class Config:
+        from_attributes = True
+        str_strip_whitespace = True
+
 class CobroSchema(BaseModel):
     medio: Literal["TRANSFERENCIA", "ECHEQ", "CHEQUE", "EFECTIVO", "OTRO"]
     fecha_pago: date = Field(..., description="Cuándo pagó el cliente")
