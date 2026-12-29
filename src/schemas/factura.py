@@ -1,5 +1,5 @@
-from typing import Optional, List, Dict, Any
-from datetime import datetime
+from typing import Optional, List, Dict, Any, Literal
+from datetime import datetime, date
 from decimal import Decimal
 from pydantic import BaseModel, Field, validator, model_validator
 
@@ -17,6 +17,11 @@ class TributeDetailSchema(BaseModel):
 
 class FacturaRequestSchema(BaseModel):
     viaje_id: Optional[int] = None
+    cliente_id: Optional[int] = None
+    # Opcionales en el esquema para poder recuperar emisiones anteriores; /emitir los exige
+    receptor_razon_social: Optional[str] = Field(None, max_length=150)
+    receptor_domicilio: Optional[str] = Field(None, max_length=200)
+    condicion_venta: Optional[str] = Field(None, max_length=50)
     sales_point: int = Field(..., ge=1)
     voucher_type: int = Field(..., description="1: Factura A, 6: Factura B, 11: Factura C")
     concept: int = Field(1, ge=1, le=3)
@@ -97,9 +102,23 @@ class FacturaListSchema(BaseModel):
     nro_doc: str
     estado: str
     fecha_creacion: datetime
+    viaje_id: Optional[int] = None
+    cliente_id: Optional[int] = None
+    receptor_razon_social: Optional[str] = None
+    fecha_vto_pago: Optional[str] = None
+    fecha_pago: Optional[str] = None
+    medio_cobro: Optional[str] = None
+    fecha_acreditacion: Optional[str] = None
+    monto_cobrado: Optional[float] = None
     
     class Config:
         from_attributes = True
+
+class CobroSchema(BaseModel):
+    medio: Literal["TRANSFERENCIA", "ECHEQ", "CHEQUE", "EFECTIVO", "OTRO"]
+    fecha_pago: date = Field(..., description="Cuándo pagó el cliente")
+    fecha_acreditacion: date = Field(..., description="Cuándo está disponible el dinero")
+    monto: Decimal = Field(..., gt=0, description="Lo que se recibe (neto de retenciones)")
 
 class ParametroAFIPSchema(BaseModel):
     tipo: str

@@ -42,6 +42,20 @@ class Factura(Base):
     
     # Referencias
     viaje_id = Column(Integer, nullable=True, index=True)
+    cliente_id = Column(Integer, nullable=True, index=True)
+
+    # Copia de los datos del receptor al emitir: si el cliente cambia, la factura no
+    receptor_razon_social = Column(String(150), nullable=True)
+    receptor_domicilio = Column(String(200), nullable=True)
+    condicion_venta = Column(String(50), nullable=True)
+    fecha_serv_desde = Column(String(8), nullable=True)
+    fecha_serv_hasta = Column(String(8), nullable=True)
+    fecha_vto_pago = Column(String(8), nullable=True)
+    # Cobro: el cliente paga (fecha_pago) y el dinero puede acreditarse después (e-cheq)
+    fecha_pago = Column(String(8), nullable=True)
+    medio_cobro = Column(String(20), nullable=True)
+    fecha_acreditacion = Column(String(8), nullable=True)
+    monto_cobrado = Column(Numeric(15, 2), nullable=True)
     
     # Trazabilidad
     fecha_creacion = Column(DateTime, default=datetime.now, nullable=False)

@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+import requests
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 from typing import List, Optional
 import json
@@ -17,6 +18,7 @@ from src.schemas.factura import (
     FacturaResponseSchema,
     FacturaListSchema,
     FacturaConsultaSchema,
+    CobroSchema,
     ParametroAFIPSchema
 )
 from src.core.client import AfipClient
@@ -69,7 +71,14 @@ def _registrar_factura(db: Session, emision: Emision) -> Factura:
         imp_total=f.total_amount, imp_neto=f.net_amount, imp_iva=f.vat_amount, imp_trib=f.tributes_amount,
         imp_op_ex=f.exempt_amount, imp_tot_conc=f.non_taxable_amount, cae=emision.cae,
         fecha_vto_cae=emision.fecha_vto_cae, estado="A", observaciones=emision.observaciones,
-        viaje_id=f.viaje_id, detalles_iva=iva, detalles_tributos=trib, moneda=f.currency,
+        viaje_id=f.viaje_id, cliente_id=f.cliente_id,
+        receptor_razon_social=f.receptor_razon_social, receptor_domicilio=f.receptor_domicilio,
+        condicion_venta=f.condicion_venta,
+        # Las fechas de servicio solo existen para conceptos 2 y 3; ARCA usa la de emisión si faltan
+        fecha_serv_desde=(f.service_start_date or emision.fecha_cbte) if f.concept in (2, 3) else None,
+        fecha_serv_hasta=(f.service_end_date or emision.fecha_cbte) if f.concept in (2, 3) else None,
+        fecha_vto_pago=(f.payment_due_date or emision.fecha_cbte) if f.concept in (2, 3) else f.payment_due_date,
+        detalles_iva=iva, detalles_tributos=trib, moneda=f.currency,
         moneda_cotiz=f.currency_rate, condicion_iva_receptor_id=f.condicion_iva_receptor_id,
         can_mis_mon_ext=f.can_mis_mon_ext, descripcion=f.description, pdf_generado=False)
     db.add(factura)
@@ -84,6 +93,11 @@ def _registrar_factura(db: Session, emision: Emision) -> Factura:
 def emitir_factura(factura_data: FacturaRequestSchema, db: Session = Depends(get_db), afip_client: AfipClient = Depends(get_afip_client)):
     viaje = factura_data.viaje_id
     clave = f"viaje:{viaje}" if viaje else None
+
+    # 99 = consumidor final sin identificar; en el resto el comprobante debe nombrar al receptor
+    if factura_data.doc_type != 99 and not (
+            (factura_data.receptor_razon_social or "").strip() and (factura_data.receptor_domicilio or "").strip()):
+        raise HTTPException(status_code=422, detail="Faltan la razón social y el domicilio del cliente")
 
     with _candado:
         if viaje and db.query(Factura).filter(Factura.viaje_id == viaje, Factura.estado == "A").first():
@@ -128,6 +142,15 @@ def emitir_factura(factura_data: FacturaRequestSchema, db: Session = Depends(get
             db.rollback()
             logger.error(f"CAE {respuesta.cae} otorgado pero no registrado: {e}")
             raise HTTPException(status_code=500, detail=f"ARCA autorizó el comprobante (CAE {respuesta.cae}) pero no se pudo registrar. Recuperá la emisión {emision.id}; no vuelvas a emitir.")
+
+
+@router.get("/viajes-facturados", response_model=List[int])
+def viajes_facturados(db: Session = Depends(get_db)):
+    """Viajes que no se pueden volver a facturar: con factura vigente o con una emisión en curso."""
+    ids = {v for (v,) in db.query(Factura.viaje_id).filter(Factura.viaje_id.isnot(None), Factura.estado == "A")}
+    for (clave,) in db.query(Emision.clave).filter(Emision.estado.in_(VIGENTES), Emision.clave.like("viaje:%")):
+        ids.add(int(clave.split(":", 1)[1]))
+    return sorted(ids)
 
 
 @router.get("/emisiones/pendientes")
@@ -431,6 +454,63 @@ async def obtener_condiciones_iva_receptor(afip_client: AfipClient = Depends(get
         logger.error(f"Error obteniendo condiciones IVA: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+def _sincronizar_ingreso(metodo: str, factura_id: int, request: Request, datos: dict = None):
+    """El cobro figura en Finanzas, que vive en gestión. Si gestión no responde, el cobro no se guarda."""
+    if not Config.GESTION_SERVICE_URL:
+        raise HTTPException(status_code=503, detail="Falta configurar GESTION_SERVICE_URL en facturación")
+    try:
+        respuesta = requests.request(
+            metodo, f"{Config.GESTION_SERVICE_URL.rstrip('/')}/api/ingresos/factura/{factura_id}", json=datos,
+            headers={"Authorization": request.headers.get("authorization", "")}, timeout=60)
+        respuesta.raise_for_status()
+    except requests.RequestException as e:
+        logger.error(f"No se pudo actualizar Finanzas para la factura {factura_id}: {e}")
+        raise HTTPException(status_code=502, detail="No se pudo actualizar Finanzas. El cobro no se guardó: probá de nuevo.")
+
+
+def _factura_o_404(db: Session, factura_id: int) -> Factura:
+    factura = db.get(Factura, factura_id)
+    if not factura:
+        raise HTTPException(status_code=404, detail="Factura no encontrada")
+    return factura
+
+
+@router.put("/{factura_id}/cobro", response_model=FacturaListSchema)
+def registrar_cobro(factura_id: int, cobro: CobroSchema, request: Request, db: Session = Depends(get_db)):
+    """Registra cómo y cuándo pagó el cliente. No toca nada en ARCA."""
+    factura = _factura_o_404(db, factura_id)
+    if cobro.fecha_pago > datetime.now().date():
+        raise HTTPException(status_code=422, detail="La fecha de pago no puede ser futura")
+    if cobro.fecha_acreditacion < cobro.fecha_pago:
+        raise HTTPException(status_code=422, detail="La acreditación no puede ser anterior al pago")
+
+    numero = f"{factura.punto_vta:04d}-{factura.numero:08d}"
+    _sincronizar_ingreso("PUT", factura.id, request, {
+        "monto": float(cobro.monto),
+        "fecha": cobro.fecha_acreditacion.isoformat(),
+        "descripcion": f"Factura {numero} - {factura.receptor_razon_social or factura.nro_doc} ({cobro.medio.lower()})",
+        "cliente_cuit": factura.nro_doc,
+        "viaje_id": factura.viaje_id,
+    })
+    factura.medio_cobro, factura.monto_cobrado = cobro.medio, cobro.monto
+    factura.fecha_pago = cobro.fecha_pago.strftime("%Y%m%d")
+    factura.fecha_acreditacion = cobro.fecha_acreditacion.strftime("%Y%m%d")
+    db.commit()
+    db.refresh(factura)
+    return factura
+
+
+@router.delete("/{factura_id}/cobro", response_model=FacturaListSchema)
+def anular_cobro(factura_id: int, request: Request, db: Session = Depends(get_db)):
+    """Deshace el cobro (cargado por error o cheque rechazado) y saca el ingreso."""
+    factura = _factura_o_404(db, factura_id)
+    _sincronizar_ingreso("DELETE", factura.id, request)
+    factura.fecha_pago = factura.medio_cobro = factura.fecha_acreditacion = factura.monto_cobrado = None
+    db.commit()
+    db.refresh(factura)
+    return factura
+
+
 @router.get("/{factura_id}/pdf")
 async def descargar_pdf(factura_id: int, db: Session = Depends(get_db)):
     try:
@@ -438,11 +518,25 @@ async def descargar_pdf(factura_id: int, db: Session = Depends(get_db)):
         if not factura:
             raise HTTPException(status_code=404, detail="Factura no encontrada")
 
+        emisor = {
+            'COMPANY_NAME': Config.COMPANY_NAME,
+            'COMPANY_ADDRESS': Config.COMPANY_ADDRESS,
+            'COMPANY_IIBB': Config.COMPANY_IIBB,
+            'COMPANY_START_DATE': Config.COMPANY_START_DATE,
+            'AFIP_CUIT': Config.AFIP_CONFIG['cuit'],
+        }
+        faltan = [nombre for nombre, valor in emisor.items() if not valor]
+        if faltan:
+            # Mejor no generar el comprobante que imprimir datos inventados
+            raise HTTPException(status_code=503, detail=f"Faltan datos del emisor para el PDF: {', '.join(faltan)}")
+
         pdf_config = {
             'pdf_output_dir': '/tmp',
-            'razon_social': Config.COMPANY_NAME,
-            'cuit': Config.AFIP_CONFIG['cuit'],
-            'domicilio': Config.COMPANY_ADDRESS
+            'razon_social': emisor['COMPANY_NAME'],
+            'cuit': emisor['AFIP_CUIT'],
+            'domicilio': emisor['COMPANY_ADDRESS'],
+            'ingresos_brutos': emisor['COMPANY_IIBB'],
+            'inicio_actividades': emisor['COMPANY_START_DATE'],
         }
         
         # Generar PDF
@@ -458,6 +552,8 @@ async def descargar_pdf(factura_id: int, db: Session = Depends(get_db)):
             filename=f"Factura_{factura.punto_vta}-{factura.numero}.pdf"
         )
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error generando PDF: {e}")
         raise HTTPException(status_code=500, detail=f"Error generando PDF: {str(e)}")
