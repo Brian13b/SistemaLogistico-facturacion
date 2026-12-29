@@ -3,6 +3,7 @@ import logging
 import json
 import qrcode
 from io import BytesIO
+from xml.sax.saxutils import escape
 from datetime import datetime
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -44,14 +45,14 @@ class FacturaPDF:
             except OSError:
                 self.output_dir = '/tmp'
             
+        # Sin valores por defecto: el PDF solo muestra datos reales
         self.empresa = {
-            'razon_social': config.get('razon_social', 'MI EMPRESA S.A.'),
-            'domicilio': config.get('domicilio', 'Domicilio Fiscal Desconocido'),
-            'localidad': config.get('localidad', 'Paraná, Entre Ríos'),
-            'cuit': config.get('cuit', ''),
-            'condicion_iva': config.get('condicion_iva', 'IVA Responsable Inscripto'),
-            'inicio_actividades': config.get('inicio_actividades', '01/01/2023'),
-            'ingresos_brutos': config.get('ingresos_brutos', '20406953425'),
+            'razon_social': config['razon_social'],
+            'domicilio': config['domicilio'],
+            'cuit': config['cuit'],
+            'condicion_iva': config.get('condicion_iva'),
+            'inicio_actividades': config['inicio_actividades'],
+            'ingresos_brutos': config['ingresos_brutos'],
             'logo_path': config.get('logo_path', None)
         }
         
@@ -135,15 +136,18 @@ class FacturaPDF:
     def _crear_encabezado_principal(self, data, letra):
         s = self._estilos()
         tipo_nombre = self.TIPOS_COMPROBANTE.get(data['tipo_cbte'], "COMPROBANTE")
+        # La clase C la emiten monotributistas; A y B, responsables inscriptos
+        condicion_emisor = self.empresa['condicion_iva'] or (
+            "Responsable Monotributo" if letra == "C" else "IVA Responsable Inscripto")
         
         # COLUMNA IZQUIERDA
         logo = self._get_logo()
         empresa_info = [
             logo if logo else Spacer(1, 1),
-            Paragraph(f"<b>{self.empresa['razon_social']}</b>", s['Heading3']),
+            Paragraph(f"<b>{escape(self.empresa['razon_social'])}</b>", s['Heading3']),
             Spacer(1, 2),
-            Paragraph(f"<b>Domicilio Comercial:</b> {self.empresa['domicilio']}", s['Small']),
-            Paragraph(f"<b>Condición frente al IVA:</b> {self.empresa['condicion_iva']}", s['Small']),
+            Paragraph(f"<b>Domicilio Comercial:</b> {escape(self.empresa['domicilio'])}", s['Small']),
+            Paragraph(f"<b>Condición frente al IVA:</b> {condicion_emisor}", s['Small']),
         ]
 
         # COLUMNA CENTRAL
@@ -185,7 +189,7 @@ class FacturaPDF:
         s = self._estilos()
         f_desde = self._format_date(data.get('fecha_serv_desde') or data['fecha_cbte'])
         f_hasta = self._format_date(data.get('fecha_serv_hasta') or data['fecha_cbte'])
-        f_vto = self._format_date(data.get('fecha_vto_pago') or data['fecha_cbte'])
+        f_vto = self._format_date(data.get('fecha_vto_pago'))
 
         row = [
             Paragraph(f"<b>Período Facturado Desde:</b> {f_desde}", s['Small']),
@@ -207,20 +211,24 @@ class FacturaPDF:
         cond_iva_id = data.get('condicion_iva_receptor_id')
         cond_iva_txt = self.CONDICIONES_IVA.get(cond_iva_id, "Consumidor Final")
         doc_tipo = self.TIPOS_DOCUMENTO.get(data['tipo_doc'], str(data['tipo_doc']))
+        # Las facturas anteriores no guardaron estos datos: se dice, no se inventa
+        razon_social = escape(data.get('receptor_razon_social') or "No informado")
+        domicilio = escape(data.get('receptor_domicilio') or "No informado")
+        condicion_venta = escape(data.get('condicion_venta') or "No informada")
         
         # Fila 1
         r1 = [
             Paragraph(f"<b>{doc_tipo}:</b> {data['nro_doc']}", s['Small']),
-            Paragraph(f"<b>Apellido y Nombre / Razón Social:</b> Empresa Ficticia S.A.", s['Small']), 
+            Paragraph(f"<b>Apellido y Nombre / Razón Social:</b> {razon_social}", s['Small']), 
         ]
         # Fila 2
         r2 = [
             Paragraph(f"<b>Condición frente al IVA:</b> {cond_iva_txt}", s['Small']),
-            Paragraph(f"<b>Domicilio:</b> Av. Ficticia 123, Paraná, Entre Ríos", s['Small']),
+            Paragraph(f"<b>Domicilio:</b> {domicilio}", s['Small']),
         ]
         # Fila 3
         r3 = [
-            Paragraph(f"<b>Condición de venta:</b> Contado", s['Small']),
+            Paragraph(f"<b>Condición de venta:</b> {condicion_venta}", s['Small']),
             ""
         ]
 
@@ -257,9 +265,9 @@ class FacturaPDF:
         # Fila de datos
         item_row = [
             Paragraph("", s['Small']),                          # Código
-            Paragraph(descripcion, s['Small']),                 # Descripción
+            Paragraph(escape(descripcion), s['Small']),                 # Descripción
             Paragraph(f"{cantidad:.2f}", s['Right']),           # Cantidad
-            Paragraph(unidad, s['Small']),                      # U. Medida
+            Paragraph(escape(unidad), s['Small']),                      # U. Medida
             Paragraph(f"{precio_unit:,.2f}", s['Right']),       # Precio Unit.
             Paragraph("0,00", s['Right']),                      # % Bonif.
             Paragraph(f"{subtotal_neto:,.2f}", s['Right']),     # Subtotal
@@ -335,7 +343,7 @@ class FacturaPDF:
             cuit = self.empresa['cuit'].replace("-", "")
             qr_dict = {
                 "ver": 1,
-                "fecha": data['fecha_cbte'],
+                "fecha": datetime.strptime(data['fecha_cbte'], "%Y%m%d").strftime("%Y-%m-%d"),
                 "cuit": int(cuit) if cuit.isdigit() else 0,
                 "ptoVta": data['punto_vta'],
                 "tipoCmp": data['tipo_cbte'],

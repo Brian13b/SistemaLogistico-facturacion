@@ -1,5 +1,5 @@
-from typing import Optional, List, Dict, Any
-from datetime import datetime
+from typing import Optional, List, Dict, Any, Literal
+from datetime import datetime, date
 from decimal import Decimal
 from pydantic import BaseModel, Field, validator, model_validator
 
@@ -17,6 +17,11 @@ class TributeDetailSchema(BaseModel):
 
 class FacturaRequestSchema(BaseModel):
     viaje_id: Optional[int] = None
+    cliente_id: Optional[int] = None
+    # Opcionales en el esquema para poder recuperar emisiones anteriores; /emitir los exige
+    receptor_razon_social: Optional[str] = Field(None, max_length=150)
+    receptor_domicilio: Optional[str] = Field(None, max_length=200)
+    condicion_venta: Optional[str] = Field(None, max_length=50)
     sales_point: int = Field(..., ge=1)
     voucher_type: int = Field(..., description="1: Factura A, 6: Factura B, 11: Factura C")
     concept: int = Field(1, ge=1, le=3)
@@ -29,7 +34,7 @@ class FacturaRequestSchema(BaseModel):
 
     # Importes
     cantidad: float = Field(1.0, description="Cantidad de ítems")
-    unidad_medida: str = Field("Unidad", description="Unidad de medida (tn, kg, lts, etc)")
+    unidad_medida: str = Field("Unidad", max_length=50, description="Unidad de medida (tn, kg, lts, etc)")
     precio_unitario: float = Field(..., description="Precio unitario neto")
     alicuota_iva: float = Field(21.0, description="Porcentaje de IVA aplicado")
     total_amount: Decimal = Field(..., gt=0)
@@ -43,7 +48,7 @@ class FacturaRequestSchema(BaseModel):
     service_end_date: Optional[str] = None
     payment_due_date: Optional[str] = None
     
-    currency: str = Field("PES")
+    currency: str = Field("PES", max_length=3)
     currency_rate: Decimal = Field(1.0, gt=0)
     
     vat_details: Optional[List[VatDetailSchema]] = None
@@ -97,9 +102,33 @@ class FacturaListSchema(BaseModel):
     nro_doc: str
     estado: str
     fecha_creacion: datetime
+    viaje_id: Optional[int] = None
+    cliente_id: Optional[int] = None
+    receptor_razon_social: Optional[str] = None
+    fecha_vto_pago: Optional[str] = None
+    fecha_pago: Optional[str] = None
+    medio_cobro: Optional[str] = None
+    fecha_acreditacion: Optional[str] = None
+    monto_cobrado: Optional[float] = None
     
     class Config:
         from_attributes = True
+
+class EmisorSchema(BaseModel):
+    razon_social: str = Field(..., min_length=2, max_length=200)
+    domicilio: str = Field(..., min_length=3, max_length=250)
+    ingresos_brutos: str = Field(..., min_length=1, max_length=50)
+    inicio_actividades: str = Field(..., pattern=r"^\d{2}/\d{2}/\d{4}$", description="dd/mm/aaaa")
+
+    class Config:
+        from_attributes = True
+        str_strip_whitespace = True
+
+class CobroSchema(BaseModel):
+    medio: Literal["TRANSFERENCIA", "ECHEQ", "CHEQUE", "EFECTIVO", "OTRO"]
+    fecha_pago: date = Field(..., description="Cuándo pagó el cliente")
+    fecha_acreditacion: date = Field(..., description="Cuándo está disponible el dinero")
+    monto: Decimal = Field(..., gt=0, description="Lo que se recibe (neto de retenciones)")
 
 class ParametroAFIPSchema(BaseModel):
     tipo: str

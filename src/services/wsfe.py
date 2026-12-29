@@ -1,17 +1,16 @@
 from datetime import datetime
 from decimal import Decimal
-from requests import Session
 from zeep import Client
 from zeep.transports import Transport
-import urllib3
 
 from src.config import Config
+from src.core.errors import ComprobanteRechazado, ResultadoIncierto
+from src.utils.arca import ahora_argentina, sesion_arca
 from src.services.wsaa import WSAAService
 from src.core.models import InvoiceRequest, InvoiceResponse
 from src.utils.logger import setup_logger
 from src.utils.xml_utils import format_wsfe_error
 
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 logger = setup_logger(__name__)
 
@@ -39,9 +38,7 @@ class WSFEService:
             logger.warning("---MODO HOMOLOGACIÓN ACTIVO - No se emitirán facturas reales---")
     
     def _get_client(self):
-        session = Session()
-        session.verify = False 
-        transport = Transport(session=session)
+        transport = Transport(session=sesion_arca(), timeout=30, operation_timeout=60)
         return Client(wsdl=f"{self.wsfe_url}?WSDL", transport=transport)
     
     def _get_auth(self, force_new=False):
@@ -91,15 +88,15 @@ class WSFEService:
             if self.testing:
                 logger.warning(f"Fallo ARCA (Tipos Comprobantes). Error: {e}")
                 return [
-                    self.ParametroMock(1, "Factura A"),
-                    self.ParametroMock(2, "Nota de Débito A"),
-                    self.ParametroMock(3, "Nota de Crédito A"),
-                    self.ParametroMock(6, "Factura B"),
-                    self.ParametroMock(7, "Nota de Débito B"),
-                    self.ParametroMock(8, "Nota de Crédito B"),
-                    self.ParametroMock(11, "Factura C"),
-                    self.ParametroMock(12, "Nota de Débito C"),
-                    self.ParametroMock(13, "Nota de Crédito C")
+                    self.ParametroMock(1, "Factura A (lista local: ARCA no responde)"),
+                    self.ParametroMock(2, "Nota de Débito A (lista local: ARCA no responde)"),
+                    self.ParametroMock(3, "Nota de Crédito A (lista local: ARCA no responde)"),
+                    self.ParametroMock(6, "Factura B (lista local: ARCA no responde)"),
+                    self.ParametroMock(7, "Nota de Débito B (lista local: ARCA no responde)"),
+                    self.ParametroMock(8, "Nota de Crédito B (lista local: ARCA no responde)"),
+                    self.ParametroMock(11, "Factura C (lista local: ARCA no responde)"),
+                    self.ParametroMock(12, "Nota de Débito C (lista local: ARCA no responde)"),
+                    self.ParametroMock(13, "Nota de Crédito C (lista local: ARCA no responde)")
                 ]
             raise e
 
@@ -110,9 +107,9 @@ class WSFEService:
             if self.testing:
                 logger.warning(f"Fallo AFIP (Conceptos). Error: {e}")
                 return [
-                    self.ParametroMock(1, "Productos"),
-                    self.ParametroMock(2, "Servicios"),
-                    self.ParametroMock(3, "Productos y Servicios")
+                    self.ParametroMock(1, "Productos (lista local: ARCA no responde)"),
+                    self.ParametroMock(2, "Servicios (lista local: ARCA no responde)"),
+                    self.ParametroMock(3, "Productos y Servicios (lista local: ARCA no responde)")
                 ]
             raise e
 
@@ -123,10 +120,10 @@ class WSFEService:
             if self.testing:
                 logger.warning(f"Fallo AFIP (Tipos Documentos). Error: {e}")
                 return [
-                    self.ParametroMock(80, "CUIT"),
-                    self.ParametroMock(86, "CUIL"),
-                    self.ParametroMock(96, "DNI"),
-                    self.ParametroMock(99, "Consumidor Final")
+                    self.ParametroMock(80, "CUIT (lista local: ARCA no responde)"),
+                    self.ParametroMock(86, "CUIL (lista local: ARCA no responde)"),
+                    self.ParametroMock(96, "DNI (lista local: ARCA no responde)"),
+                    self.ParametroMock(99, "Consumidor Final (lista local: ARCA no responde)")
                 ]
             raise e
 
@@ -191,7 +188,7 @@ class WSFEService:
             
             # Obtener último número
             last_voucher = self.get_last_voucher(invoice_request.sales_point, invoice_request.voucher_type)
-            current_date = datetime.now().strftime("%Y%m%d")
+            current_date = ahora_argentina().strftime("%Y%m%d")
             
             # Estructura del detalle del comprobante
             detalle = {
@@ -262,13 +259,16 @@ class WSFEService:
                 }
             }
             
-            result = client.service.FECAESolicitar(**invoice_data_soap)
+            try:
+                result = client.service.FECAESolicitar(**invoice_data_soap)
+            except Exception as e:
+                raise ResultadoIncierto(last_voucher + 1, e)
             
             # Verificar errores generales
             if hasattr(result, 'Errors') and result.Errors:
                 error_msg = format_wsfe_error(result.Errors)
                 logger.error(f"Error al crear factura: {error_msg}")
-                raise Exception(f"Error de AFIP: {error_msg}")
+                raise ComprobanteRechazado(f"Error de AFIP: {error_msg}")
             
             # Verificar respuesta del detalle
             detail_response = result.FeDetResp.FECAEDetResponse[0]
@@ -283,7 +283,7 @@ class WSFEService:
             # Verificar rechazo
             if detail_response.Resultado == 'R':
                 error_msg = f"Comprobante Rechazado. {observations}"
-                raise Exception(error_msg)
+                raise ComprobanteRechazado(error_msg)
 
             # Crear respuesta exitosa
             invoice_response = InvoiceResponse(

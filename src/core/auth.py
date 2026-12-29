@@ -2,19 +2,17 @@ import os
 import pickle
 import ctypes
 from datetime import datetime
-from requests import Session
 from zeep import Client
 from zeep.transports import Transport
-from urllib3.exceptions import InsecureRequestWarning
 import requests
 
 from src.config import Config
+from src.utils.arca import sesion_arca
 from src.utils.logger import setup_logger
 from src.utils.cert_utils import read_cert_and_key, sign_data
 from src.utils.xml_utils import create_tra_xml, parse_wsaa_response
 from src.core.models import AfipAuth
 
-requests.packages.urllib3.disable_warnings(InsecureRequestWarning)
 
 logger = setup_logger(__name__)
 
@@ -110,9 +108,7 @@ class AfipAuthenticator:
             signed_tra = sign_data(tra_xml, cert_content, key_content, detached=False)
             
             # Crear cliente SOAP para WSAA
-            session = Session()
-            session.verify = False
-            transport = Transport(session=session, timeout=30) 
+            transport = Transport(session=sesion_arca(), timeout=30)
             client = Client(wsdl=f"{self.wsaa_url}?WSDL", transport=transport)
             
             # Enviar TRA y obtener respuesta
@@ -145,8 +141,8 @@ class AfipAuthenticator:
             raise Exception("Error de red: AFIP (WSAA) no respondió a tiempo.")
         except Exception as e:
             if "Firma inválida" in str(e):
-                 logger.error(f"Error en autenticación")
+                 logger.error(f"Error en autenticación: {e}")
                  raise
             else:
-                logger.error(f"Error inesperado durante la autenticación")
-                raise Exception(f"Firma inválida o algoritmo no soportado")
+                logger.error(f"Error durante la autenticación WSAA: {e}")
+                raise Exception(f"No se pudo autenticar con ARCA: {e}")
