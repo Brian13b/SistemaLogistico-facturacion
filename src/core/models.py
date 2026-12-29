@@ -1,4 +1,5 @@
 from datetime import datetime
+from src.utils.arca import ahora_argentina
 from typing import List, Optional, Dict, Any, Union
 from pydantic import BaseModel, Field, validator
 
@@ -84,4 +85,5 @@ class AfipAuth(BaseModel):
     
     @property
     def is_valid(self):
-        return datetime.now() < self.expiration
+        # ARCA informa el vencimiento en hora argentina: comparar en la misma zona
+        return ahora_argentina() < self.expiration

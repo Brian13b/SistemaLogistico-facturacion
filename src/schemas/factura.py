@@ -29,7 +29,7 @@ class FacturaRequestSchema(BaseModel):
 
     # Importes
     cantidad: float = Field(1.0, description="Cantidad de ítems")
-    unidad_medida: str = Field("Unidad", description="Unidad de medida (tn, kg, lts, etc)")
+    unidad_medida: str = Field("Unidad", max_length=50, description="Unidad de medida (tn, kg, lts, etc)")
     precio_unitario: float = Field(..., description="Precio unitario neto")
     alicuota_iva: float = Field(21.0, description="Porcentaje de IVA aplicado")
     total_amount: Decimal = Field(..., gt=0)
@@ -43,7 +43,7 @@ class FacturaRequestSchema(BaseModel):
     service_end_date: Optional[str] = None
     payment_due_date: Optional[str] = None
     
-    currency: str = Field("PES")
+    currency: str = Field("PES", max_length=3)
     currency_rate: Decimal = Field(1.0, gt=0)
     
     vat_details: Optional[List[VatDetailSchema]] = None

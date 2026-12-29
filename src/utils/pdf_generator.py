@@ -335,7 +335,7 @@ class FacturaPDF:
             cuit = self.empresa['cuit'].replace("-", "")
             qr_dict = {
                 "ver": 1,
-                "fecha": data['fecha_cbte'],
+                "fecha": datetime.strptime(data['fecha_cbte'], "%Y%m%d").strftime("%Y-%m-%d"),
                 "cuit": int(cuit) if cuit.isdigit() else 0,
                 "ptoVta": data['punto_vta'],
                 "tipoCmp": data['tipo_cbte'],

@@ -65,3 +65,21 @@ class ParametroAFIP(Base):
     descripcion = Column(String(255), nullable=True)
     datos_adicionales = Column(Text, nullable=True)
     fecha_actualizacion = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+class Emision(Base):
+    """Registro de cada intento ante ARCA. Impide duplicados y conserva el CAE si algo falla después."""
+    __tablename__ = "emisiones"
+
+    id = Column(Integer, primary_key=True, index=True)
+    # Única mientras el intento sigue vigente; se libera si ARCA no autorizó
+    clave = Column(String(100), unique=True, nullable=True)
+    estado = Column(String(12), nullable=False, index=True)  # PENDIENTE, INCIERTA, APROBADA, RECHAZADA, REGISTRADA
+    solicitud = Column(Text, nullable=False)
+    numero = Column(Integer, nullable=True)
+    cae = Column(String(14), nullable=True)
+    fecha_vto_cae = Column(String(8), nullable=True)
+    fecha_cbte = Column(String(8), nullable=True)
+    observaciones = Column(Text, nullable=True)
+    factura_id = Column(Integer, nullable=True)
+    fecha_creacion = Column(DateTime, default=datetime.now, nullable=False)
+    fecha_actualizacion = Column(DateTime, default=datetime.now, onupdate=datetime.now)
