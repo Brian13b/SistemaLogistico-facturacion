@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, DateTime, Text, Boolean, Numeric, Float
+from sqlalchemy import Column, Integer, String, DateTime, Text, Boolean, Numeric, Float, ForeignKey, LargeBinary
 from datetime import datetime
 from src.database.database import Base
 
@@ -108,3 +108,12 @@ class Emisor(Base):
     domicilio = Column(String(250), nullable=False)
     ingresos_brutos = Column(String(50), nullable=False)
     inicio_actividades = Column(String(10), nullable=False)  # dd/mm/aaaa
+
+
+class FacturaExterna(Base):
+    """Marca las facturas cargadas a mano (emitidas en ARCA u otro sistema) y guarda su archivo."""
+    __tablename__ = "facturas_externas"
+
+    factura_id = Column(Integer, ForeignKey("facturas.id", ondelete="CASCADE"), primary_key=True)
+    archivo_nombre = Column(String(200), nullable=True)
+    archivo = Column(LargeBinary, nullable=True)

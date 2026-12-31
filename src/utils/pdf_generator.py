@@ -15,6 +15,11 @@ from reportlab.graphics.shapes import Drawing
 
 logger = logging.getLogger('facturacion_afip.pdf')
 
+def _numero(valor) -> str:
+    """1234567.5 -> 1.234.567,50"""
+    return f"{float(valor):,.2f}".translate(str.maketrans(",.", ".,"))
+
+
 class FacturaPDF:
     
     TIPOS_COMPROBANTE = {
@@ -128,7 +133,8 @@ class FacturaPDF:
         styles.add(ParagraphStyle(name='Small', fontSize=8, leading=10))
         styles.add(ParagraphStyle(name='BoldSmall', fontSize=8, leading=10, fontName='Helvetica-Bold'))
         styles.add(ParagraphStyle(name='CenterBold', fontSize=10, alignment=TA_CENTER, fontName='Helvetica-Bold'))
-        styles.add(ParagraphStyle(name='Right', fontSize=9, alignment=TA_RIGHT))
+        styles.add(ParagraphStyle(name='Right', fontSize=8, leading=10, alignment=TA_RIGHT))
+        styles.add(ParagraphStyle(name='Encabezado', fontSize=8, leading=10, alignment=TA_CENTER, fontName='Helvetica-Bold'))
         styles.add(ParagraphStyle(name='LetraGrande', fontSize=28, leading=30, alignment=TA_CENTER, fontName='Helvetica-Bold'))
         styles.add(ParagraphStyle(name='CodigoLetra', fontSize=8, leading=8, alignment=TA_CENTER, fontName='Helvetica-Bold'))
         return styles
@@ -159,6 +165,8 @@ class FacturaPDF:
             ('BOX', (0,0), (-1,-1), 1, colors.black),
             ('BOTTOMPADDING', (0,0), (-1,-1), 0),
             ('TOPPADDING', (0,0), (-1,-1), 0),
+            ('LEFTPADDING', (0,0), (-1,-1), 1),
+            ('RIGHTPADDING', (0,0), (-1,-1), 1),
         ]))
 
         # COLUMNA DERECHA
@@ -246,10 +254,10 @@ class FacturaPDF:
         
         # Encabezados exactos del modelo
         headers = [
-            "Código", "Producto / Servicio", "Cantidad", "U. Medida", 
-            "Precio Unit.", "% Bonif.", "Subtotal", "Alicuota IVA", "Subtotal c/IVA"
+            "Cód.", "Producto / Servicio", "Cant.", "Unidad",
+            "Precio unit.", "Bonif.", "Subtotal", "IVA", "Total c/IVA"
         ]
-        header_row = [Paragraph(f"<b>{h}</b>", s['CenterBold']) for h in headers]
+        header_row = [Paragraph(f"<b>{h}</b>", s['Encabezado']) for h in headers]
 
         neto = float(data['imp_neto'])
         descripcion = data.get('descripcion') or "Servicios logísticos"
@@ -266,18 +274,18 @@ class FacturaPDF:
         item_row = [
             Paragraph("", s['Small']),                          # Código
             Paragraph(escape(descripcion), s['Small']),                 # Descripción
-            Paragraph(f"{cantidad:.2f}", s['Right']),           # Cantidad
+            Paragraph(_numero(cantidad), s['Right']),           # Cantidad
             Paragraph(escape(unidad), s['Small']),                      # U. Medida
-            Paragraph(f"{precio_unit:,.2f}", s['Right']),       # Precio Unit.
+            Paragraph(_numero(precio_unit), s['Right']),       # Precio Unit.
             Paragraph("0,00", s['Right']),                      # % Bonif.
-            Paragraph(f"{subtotal_neto:,.2f}", s['Right']),     # Subtotal
-            Paragraph(f"{alicuota:.2f}%", s['Right']),          # Alicuota IVA
-            Paragraph(f"{subtotal_final:,.2f}", s['Right']),    # Subtotal c/IVA
+            Paragraph(_numero(subtotal_neto), s['Right']),     # Subtotal
+            Paragraph(f"{alicuota:g}%", s['Right']),          # Alicuota IVA
+            Paragraph(_numero(subtotal_final), s['Right']),    # Subtotal c/IVA
         ]
 
         rows = [header_row, item_row]
         
-        widths = [1.2*cm, 5.5*cm, 1.5*cm, 1.8*cm, 2.0*cm, 1.5*cm, 2.0*cm, 1.5*cm, 2.0*cm]
+        widths = [1.2*cm, 4.5*cm, 1.4*cm, 1.6*cm, 2.4*cm, 1.4*cm, 2.4*cm, 1.4*cm, 2.7*cm]
         
         t = Table(rows, colWidths=widths)
         t.setStyle(TableStyle([
@@ -285,7 +293,8 @@ class FacturaPDF:
             ('BACKGROUND', (0,0), (-1,0), colors.lightgrey),
             ('ALIGN', (0,0), (-1,-1), 'CENTER'),
             ('ALIGN', (1,1), (1,-1), 'LEFT'), 
-            ('PADDING', (0,0), (-1,-1), 4),
+            ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
+            ('PADDING', (0,0), (-1,-1), 3),
         ]))
         
         return [t, Spacer(1, 0.2*cm)]
@@ -299,15 +308,15 @@ class FacturaPDF:
         total = float(data['imp_total'])
         
         rows = []
-        rows.append(["Subtotal:", f"$ {neto:,.2f}"])
+        rows.append(["Subtotal:", f"$ {_numero(neto)}"])
         
         if data['tipo_cbte'] in [1, 2, 3]:
-             rows.append(["IVA Inscripto:", f"$ {iva:,.2f}"])
+             rows.append(["IVA Inscripto:", f"$ {_numero(iva)}"])
         
         if trib > 0:
-            rows.append(["Importe Otros Tributos:", f"$ {trib:,.2f}"])
+            rows.append(["Importe Otros Tributos:", f"$ {_numero(trib)}"])
             
-        rows.append([Paragraph("<b>Importe Total:</b>", s['BoldSmall']), Paragraph(f"<b>$ {total:,.2f}</b>", s['BoldSmall'])])
+        rows.append([Paragraph("<b>Importe Total:</b>", s['BoldSmall']), Paragraph(f"<b>$ {_numero(total)}</b>", s['BoldSmall'])])
         
         # QR y CAE
         qr_img = self._generar_qr(data)

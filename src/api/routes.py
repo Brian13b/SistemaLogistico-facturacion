@@ -4,11 +4,14 @@ from sqlalchemy.orm import Session
 from typing import List, Optional
 import json
 from datetime import datetime
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
+import base64
+import binascii
+from decimal import Decimal
 from src.utils.pdf_generator import FacturaPDF 
 
 from src.database.database import get_db
-from src.database.models import Factura, Emision, Emisor
+from src.database.models import Factura, Emision, Emisor, FacturaExterna
 from src.auth import solo_admin
 from src.core.errors import ComprobanteRechazado, ResultadoIncierto
 from sqlalchemy.exc import IntegrityError
@@ -20,7 +23,9 @@ from src.schemas.factura import (
     FacturaConsultaSchema,
     CobroSchema,
     EmisorSchema,
-    ParametroAFIPSchema
+    ParametroAFIPSchema,
+    ArchivoSchema,
+    FacturaExternaSchema
 )
 from src.core.client import AfipClient
 from src.core.models import InvoiceRequest, VatDetail, TributeDetail
@@ -174,6 +179,91 @@ def viajes_facturados(db: Session = Depends(get_db)):
     return sorted(ids)
 
 
+def _leer_pdf(contenido_base64: str) -> bytes:
+    try:
+        contenido = base64.b64decode(contenido_base64, validate=True)
+    except binascii.Error:
+        raise HTTPException(status_code=422, detail="El archivo no llegó completo")
+    if not contenido.startswith(b"%PDF"):
+        raise HTTPException(status_code=422, detail="El archivo tiene que ser un PDF")
+    return contenido
+
+
+def _marcar_externas(db: Session, facturas: list) -> list:
+    """Completa los campos externa y tiene_archivo de cada factura."""
+    filas = db.query(FacturaExterna.factura_id, FacturaExterna.archivo_nombre).filter(
+        FacturaExterna.factura_id.in_([f.id for f in facturas])).all()
+    externas = dict(filas)
+    for f in facturas:
+        f.externa = f.id in externas
+        f.tiene_archivo = bool(externas.get(f.id))
+    return facturas
+
+
+@router.post("/externa", response_model=FacturaListSchema, status_code=status.HTTP_201_CREATED)
+def cargar_factura_externa(datos: FacturaExternaSchema, db: Session = Depends(get_db)):
+    """Registra una factura emitida por fuera y marca el viaje como facturado. No habla con ARCA."""
+    if datos.fecha > datetime.now().date():
+        raise HTTPException(status_code=422, detail="La fecha de la factura no puede ser futura")
+    contenido = _leer_pdf(datos.archivo_base64) if datos.archivo_base64 else None
+    # La factura C no discrimina IVA; en A y B se asume la alícuota general
+    neto = datos.total if datos.tipo_cbte == 11 else (datos.total / Decimal("1.21")).quantize(Decimal("0.01"))
+    fecha = datos.fecha.strftime("%Y%m%d")
+
+    with _candado:
+        if datos.viaje_id in viajes_facturados(db):
+            raise HTTPException(status_code=409, detail="Ese viaje ya está facturado")
+        if db.query(Factura).filter(Factura.tipo_cbte == datos.tipo_cbte, Factura.punto_vta == datos.punto_vta, Factura.numero == datos.numero).first():
+            raise HTTPException(status_code=409, detail="Ya hay una factura con ese tipo y número")
+        if db.query(Factura).filter(Factura.cae == datos.cae).first():
+            raise HTTPException(status_code=409, detail="Ya hay una factura con ese CAE")
+
+        factura = Factura(
+            tipo_cbte=datos.tipo_cbte, punto_vta=datos.punto_vta, numero=datos.numero, fecha_cbte=fecha,
+            concepto=2, tipo_doc=datos.doc_tipo, nro_doc=datos.doc_numero,
+            condicion_iva_receptor_id=datos.condicion_iva_receptor_id,
+            cantidad=1, unidad_medida="Viaje", precio_unitario=float(neto),
+            alicuota_iva=0 if datos.tipo_cbte == 11 else 21,
+            imp_total=datos.total, imp_neto=neto, imp_iva=datos.total - neto,
+            cae=datos.cae, fecha_vto_cae=datos.fecha_vto_cae.strftime("%Y%m%d") if datos.fecha_vto_cae else "",
+            estado="A", descripcion=datos.descripcion, viaje_id=datos.viaje_id, cliente_id=datos.cliente_id,
+            receptor_razon_social=datos.receptor_razon_social, receptor_domicilio=datos.receptor_domicilio,
+            fecha_vto_pago=(datos.fecha_vto_pago or datos.fecha).strftime("%Y%m%d"))
+        db.add(factura)
+        db.flush()
+        db.add(FacturaExterna(factura_id=factura.id, archivo=contenido,
+                              archivo_nombre=(datos.archivo_nombre or "factura.pdf") if contenido else None))
+        db.commit()
+    db.refresh(factura)
+    return _marcar_externas(db, [factura])[0]
+
+
+@router.put("/{factura_id}/archivo", response_model=FacturaListSchema)
+def adjuntar_archivo(factura_id: int, datos: ArchivoSchema, db: Session = Depends(get_db)):
+    factura = _factura_o_404(db, factura_id)
+    externa = db.get(FacturaExterna, factura_id)
+    if not externa:
+        raise HTTPException(status_code=409, detail="Solo se puede adjuntar archivo a facturas cargadas a mano")
+    externa.archivo, externa.archivo_nombre = _leer_pdf(datos.archivo_base64), datos.archivo_nombre
+    db.commit()
+    return _marcar_externas(db, [factura])[0]
+
+
+@router.delete("/externa/{factura_id}", status_code=status.HTTP_204_NO_CONTENT)
+def borrar_factura_externa(factura_id: int, db: Session = Depends(get_db)):
+    """Deshace una carga manual equivocada. Las emitidas por el sistema no se borran."""
+    factura = _factura_o_404(db, factura_id)
+    externa = db.get(FacturaExterna, factura_id)
+    if not externa:
+        raise HTTPException(status_code=409, detail="Esta factura la emitió el sistema: no se puede borrar")
+    if factura.fecha_pago:
+        raise HTTPException(status_code=409, detail="Primero anulá el cobro")
+    db.delete(externa)
+    db.flush()
+    db.delete(factura)
+    db.commit()
+
+
 @router.get("/emisiones/pendientes")
 def emisiones_pendientes(db: Session = Depends(get_db)):
     filas = db.query(Emision).filter(Emision.estado.in_(VIGENTES)).order_by(Emision.id).all()
@@ -221,7 +311,7 @@ async def listar_facturas(skip: int = 0, limit: int = 50, viaje_id: Optional[int
             query = query.filter(Factura.viaje_id == viaje_id)
         
         facturas = query.order_by(Factura.fecha_creacion.desc()).offset(skip).limit(limit).all()
-        return facturas
+        return _marcar_externas(db, facturas)
         
     except Exception as e:
         logger.error(f"Error al listar facturas: {str(e)}")
@@ -500,6 +590,7 @@ def _factura_o_404(db: Session, factura_id: int) -> Factura:
 def registrar_cobro(factura_id: int, cobro: CobroSchema, request: Request, db: Session = Depends(get_db)):
     """Registra cómo y cuándo pagó el cliente. No toca nada en ARCA."""
     factura = _factura_o_404(db, factura_id)
+    _marcar_externas(db, [factura])
     if cobro.fecha_pago > datetime.now().date():
         raise HTTPException(status_code=422, detail="La fecha de pago no puede ser futura")
     if cobro.fecha_acreditacion < cobro.fecha_pago:
@@ -526,6 +617,7 @@ def anular_cobro(factura_id: int, request: Request, db: Session = Depends(get_db
     """Deshace el cobro (cargado por error o cheque rechazado) y saca el ingreso."""
     factura = _factura_o_404(db, factura_id)
     _sincronizar_ingreso("DELETE", factura.id, request)
+    _marcar_externas(db, [factura])
     factura.fecha_pago = factura.medio_cobro = factura.fecha_acreditacion = factura.monto_cobrado = None
     db.commit()
     db.refresh(factura)
@@ -538,6 +630,13 @@ async def descargar_pdf(factura_id: int, db: Session = Depends(get_db)):
         factura = db.query(Factura).filter(Factura.id == factura_id).first()
         if not factura:
             raise HTTPException(status_code=404, detail="Factura no encontrada")
+
+        externa = db.get(FacturaExterna, factura_id)
+        if externa:
+            if not externa.archivo:
+                raise HTTPException(status_code=404, detail="Esta factura se cargó sin archivo")
+            return Response(externa.archivo, media_type="application/pdf", headers={
+                "Content-Disposition": f'attachment; filename="Factura_{factura.punto_vta}-{factura.numero}.pdf"'})
 
         emisor = db.get(Emisor, 1)
         if not emisor or not Config.AFIP_CONFIG['cuit']:

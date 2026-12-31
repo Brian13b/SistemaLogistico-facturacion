@@ -110,6 +110,8 @@ class FacturaListSchema(BaseModel):
     medio_cobro: Optional[str] = None
     fecha_acreditacion: Optional[str] = None
     monto_cobrado: Optional[float] = None
+    externa: bool = False
+    tiene_archivo: bool = False
     
     class Config:
         from_attributes = True
@@ -140,3 +142,28 @@ class FacturaConsultaSchema(BaseModel):
     tipo_cbte: int = Field(..., description="Tipo de comprobante (1: A, 6: B, etc)")
     punto_vta: int = Field(..., description="Punto de venta")
     numero: int = Field(..., description="Número de comprobante")
+
+class ArchivoSchema(BaseModel):
+    archivo_nombre: str = Field(..., min_length=1, max_length=200)
+    archivo_base64: str = Field(..., max_length=7_000_000, description="PDF en base64 (hasta 5 MB)")
+
+class FacturaExternaSchema(BaseModel):
+    """Datos de un comprobante ya emitido fuera del sistema."""
+    viaje_id: int
+    cliente_id: Optional[int] = None
+    tipo_cbte: Literal[1, 6, 11]
+    punto_vta: int = Field(..., ge=1, le=99999)
+    numero: int = Field(..., ge=1, le=99999999)
+    fecha: date
+    total: Decimal = Field(..., gt=0)
+    cae: str = Field(..., pattern=r"^\d{14}$")
+    fecha_vto_cae: Optional[date] = None
+    fecha_vto_pago: Optional[date] = None
+    doc_tipo: int = 80
+    doc_numero: str = Field(..., pattern=r"^\d{7,11}$")
+    condicion_iva_receptor_id: Optional[int] = None
+    receptor_razon_social: str = Field(..., min_length=2, max_length=150)
+    receptor_domicilio: Optional[str] = Field(None, max_length=200)
+    descripcion: Optional[str] = Field(None, max_length=500)
+    archivo_nombre: Optional[str] = Field(None, max_length=200)
+    archivo_base64: Optional[str] = Field(None, max_length=7_000_000)
